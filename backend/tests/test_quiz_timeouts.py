@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 from backend.models.schemas import (
     QuizFinishRequest,
     QuizFinishResponse,
+    QuizSkipStepRequest,
     QuizSubmitStepRequest,
     QuizSubmitStepResponse,
 )
@@ -156,6 +157,17 @@ class QuizTimeoutTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.progression.decision, "advance")
         self.assertEqual(self.db.attempts[0], {"problem_id": "p0", "score": 50, "passed": 0})
         self.assertTrue(all(a["score"] == 100 and a["passed"] == 1 for a in self.db.attempts[1:]))
+
+    async def test_skipped_step_fails_problem_and_resets_streak(self):
+        self.db.session.update(total_points=500, current_streak=3)
+        await quiz_routes.skip_step(QuizSkipStepRequest(
+            quiz_session_id="quiz", problem_id="p0", step_index=0,
+        ), student={"id": "student"})
+        self.assertEqual(self.db.session["current_streak"], 0)
+        self.assertEqual(self.db.session["total_points"], 500)
+        errors = json.loads(self.db.session["step_errors_json"])
+        # finish_quiz fails any problem present in step_errors
+        self.assertEqual([(e["problem_id"], e["step_index"]) for e in errors], [("p0", 0)])
 
     async def test_wrong_answers_still_fail(self):
         for pid in self.db.problem_ids:

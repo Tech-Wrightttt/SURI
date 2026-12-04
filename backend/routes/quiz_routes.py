@@ -339,11 +339,12 @@ async def submit_step(body: QuizSubmitStepRequest, student=Depends(get_current_s
 # ── POST /api/quiz/skip-step ─────────────────────────────────────────────────
 @router.post("/skip-step", response_model=QuizSkipStepResponse)
 async def skip_step(body: QuizSkipStepRequest, student=Depends(get_current_student)):
-    """No cost, no error logged. Just returns correct_value so student can see it."""
+    """Free, but counts as not answered correctly (same as a timeout): logs a step
+    error and resets the streak. Returns correct_value so student can see it."""
     conn = await get_db()
     try:
         owned = await conn.fetchrow(
-            "SELECT id FROM quiz_sessions WHERE id = $1 AND student_id = $2",
+            "SELECT id, total_points, step_errors_json FROM quiz_sessions WHERE id = $1 AND student_id = $2",
             body.quiz_session_id, student["id"],
         )
         if not owned:
@@ -360,6 +361,21 @@ async def skip_step(body: QuizSkipStepRequest, student=Depends(get_current_stude
         step = next((s for s in steps if s["step_index"] == body.step_index), None)
         if not step:
             raise HTTPException(status_code=404, detail="Step not found")
+
+        step_errors = json.loads(owned["step_errors_json"])
+        step_errors.append({
+            "problem_id": body.problem_id,
+            "step_index": body.step_index,
+            "step_type": step.get("step_type", "algebra"),
+            "operation_description": step.get("operation_description", ""),
+            "submitted_value": None,
+            "correct_value": step["correct_value"],
+        })
+        await conn.execute(
+            # ponytail: same statement shape as submit_step's timeout path (points unchanged)
+            "UPDATE quiz_sessions SET total_points = $1, step_errors_json = $2, current_streak = $3 WHERE id = $4",
+            owned["total_points"], json.dumps(step_errors), 0, body.quiz_session_id,
+        )
 
         return {"correct_value": step["correct_value"]}
     finally:
